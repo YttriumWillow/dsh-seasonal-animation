@@ -1,6 +1,9 @@
 # dsh-seasonal-touches
 
-给 DeepSeek Harness 的输入框加上四季特效。已在 DSH Desktop 0.2.2-rc.5（Windows）上实测通过。
+给 DeepSeek Harness 的输入框加上四季特效：冬天积雪结霜、春天花瓣、夏天萤火虫、秋天落叶。
+
+灵感来自 Antigravity（反重力）的冬季主题 Seasonal touches，这里在 DSH 上复刻并扩展成了四季。
+已在 DSH Desktop 0.2.2-rc.5（Windows）上实测通过。
 
 ## 效果
 
@@ -20,39 +23,37 @@
 
 ![秋](docs/seasons/autumn.png)
 
-> 截图由 `scripts/shot-seasons.mjs` 用真实 bundle 在 DSH 形态的模拟宿主里渲染生成。
+以上均为 DSH 桌面端实机截图。
 
 ## 安装
 
-仓库已提交构建产物 `lib/`，从 GitHub 安装不需要额外批准构建脚本。
-
 ### 桌面端
 
-1. 桌面端菜单里打开 **管理 dsh 命令…** → **安装**，把 `dsh` 命令注册到 PATH（只需一次）。
-2. **完全退出桌面端**（含托盘图标）。
-3. 在终端执行：
-
-   ```bash
-   dsh plugin --profile desktop add github:YttriumWillow/dsh-seasonal-animation
+1. 左侧面板打开 **插件**。
+2. 点右上角 **+ 添加插件**。
+3. 在输入框里填仓库地址（也可以填本地目录的绝对路径）：
    ```
-
-   也可以装本地目录：`dsh plugin --profile desktop add ./dsh-seasonal-animation`
-4. 重新打开桌面端。
-
-`desktop` profile 归 Electron 所有，npm 版 CLI 会拒绝管理它，必须用桌面端自带的 `dsh` 命令。
+   https://github.com/YttriumWillow/dsh-seasonal-animation
+   ```
+4. 点 **安装**。没开 HMR 时需要重启 DSH 桌面端才生效。
 
 ### Web 端
 
-```bash
-dsh plugin --profile web add github:YttriumWillow/dsh-seasonal-animation
-dsh web
-```
+同样在侧边栏 **插件 → + 添加插件** 里填上面的地址安装，然后重启 `dsh web`。
 
-也可以在侧边栏 **插件** 页 → **添加插件** → **安装第三方插件**，填同一个地址或本地目录；桌面端与 Web 端共用这套插件页。
+### 命令行（进阶，普通用户不推荐）
+
+```bash
+# 桌面端：必须用桌面端自带的 dsh 命令（菜单「管理 dsh 命令…」安装到 PATH）
+dsh plugin --profile desktop add github:YttriumWillow/dsh-seasonal-animation
+
+# Web 端
+dsh plugin --profile web add github:YttriumWillow/dsh-seasonal-animation
+```
 
 卸载：`dsh plugin --profile <desktop|web> remove dsh-seasonal-touches`
 
-想锁定版本，在地址后面加 `#<commit>`。
+仓库已提交构建产物 `lib/`，从 GitHub 安装不需要额外批准构建脚本。
 
 ## 使用
 
@@ -65,7 +66,7 @@ dsh web
 ```bash
 node scripts/build.mjs         # 重新生成 lib/
 node scripts/test-bundle.mjs   # 离线验证 bundle（需要 Chromium/Edge）
-node scripts/shot-seasons.mjs  # 重新生成 docs/seasons/ 截图
+node scripts/shot-seasons.mjs  # 在模拟宿主里渲染四季预览（输出到 docs/seasons-sim/，已忽略）
 ```
 
 `src/` 源码 · `lib/` 构建产物 · `engine/` 引擎副本 · `cordis.patch.yml` bundle patch。

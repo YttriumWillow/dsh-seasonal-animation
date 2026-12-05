@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Render every season from the real client bundle in a DSH-shaped host and save
-// one screenshot per season to docs/seasons/.
+// one screenshot per season to docs/seasons-sim/ (git-ignored; docs/seasons/ holds real DSH captures).
 // Usage: node scripts/shot-seasons.mjs [--browser <path>]
 
 import { spawn } from 'node:child_process';
@@ -34,7 +34,7 @@ if (!browserPath) {
 
 const SEASONS = ['winter', 'spring', 'summer', 'autumn'];
 const bundle = fs.readFileSync(path.join(root, 'lib', 'client.js'), 'utf8');
-const outDir = path.join(root, 'docs', 'seasons');
+const outDir = path.join(root, 'docs', 'seasons-sim');
 fs.mkdirSync(outDir, { recursive: true });
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'st-shots-'));
