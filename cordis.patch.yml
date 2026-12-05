@@ -1,0 +1,18 @@
+# dsh-seasonal-touches bundle patch
+#
+# Installed with:
+#   dsh plugin --profile desktop add "F:\Project\SnowAnimation\adapters\dsh"
+# (or any absolute path / tarball / registry name). DSH activates the bundle
+# automatically because this package declares `dsh.bundle.patch`.
+#
+# Layer order: dsh-base -> this bundle patch -> profile cordis.patch.yml -> --patch
+
+# ── insert the plugin entry ──
+- insert:
+    - id: seasonal-touches
+      name: 'dsh-seasonal-touches'
+      config:
+        season: auto      # auto | winter | spring | summer | autumn
+        theme: auto       # auto | dark | light
+        intensity: 1
+        above: 101        # px of sky above the composer card

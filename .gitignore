@@ -1,0 +1,14 @@
+node_modules/
+
+# editor / OS noise
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+
+# logs and scratch files
+*.log
+*.tmp
+
+# test-bundle.mjs writes its simulated screenshot here
+docs/screenshots/

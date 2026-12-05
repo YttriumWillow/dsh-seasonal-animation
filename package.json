@@ -1,0 +1,45 @@
+{
+  "name": "dsh-seasonal-touches",
+  "version": "1.0.0",
+  "description": "Seasonal touches on the DeepSeek Harness composer: a snow ridge that piles on the input card, frost that melts while you type, plus spring petals, summer fireflies and autumn leaves.",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": {
+      "import": "./lib/index.js"
+    },
+    "./client": {
+      "default": "./lib/client.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "src",
+    "cordis.patch.yml",
+    "README.md",
+    "tsdown.client.config.ts"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    },
+    "compatibility": {
+      "dshReleases": {
+        "0.2.2-rc.5": "compatible"
+      },
+      "note": "Verified on Desktop 0.2.2-rc.5 (Windows): the client half registers into conversation.composer.dock and mounts on [data-composer-card]. Re-check the dock slot and the card selector after a host major upgrade."
+    }
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "seasonal",
+    "snow"
+  ],
+  "license": "MIT"
+}
