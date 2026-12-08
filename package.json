@@ -2,6 +2,14 @@
   "name": "dsh-seasonal-touches",
   "version": "1.0.0",
   "description": "Seasonal touches on the DeepSeek Harness composer: a snow ridge that piles on the input card, frost that melts while you type, plus spring petals, summer fireflies and autumn leaves.",
+  "homepage": "https://github.com/YttriumWillow/dsh-seasonal-animation#readme",
+  "bugs": {
+    "url": "https://github.com/YttriumWillow/dsh-seasonal-animation/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/YttriumWillow/dsh-seasonal-animation.git"
+  },
   "type": "module",
   "main": "./lib/index.js",
   "exports": {
