@@ -20,7 +20,7 @@
 export const VERSION = '1.0.0';
 export const SEASON_NAMES = ['winter', 'spring', 'summer', 'autumn'];
 
-const STYLE_ID = 'st-seasonal-touches-style';
+export const STYLE_ID = 'st-seasonal-touches-style';
 const TAU = Math.PI * 2;
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const clamp01 = (v) => clamp(v, 0, 1);
@@ -535,6 +535,8 @@ export class SeasonalTouches {
         contextMenu: true,
         interactive: true,
         restoreChip: false,
+        // 「外部 DOM 模式」：调用方自己渲染节点，引擎只负责往里画（见 _build）。
+        dom: null,
         storageKey: 'seasonal-touches.hidden',
         dateGate: null,
         reducedMotion: 'auto',
@@ -648,6 +650,35 @@ export class SeasonalTouches {
     return this.hidden ? this.show() : this.hide();
   }
 
+  /**
+   * Hide the effect and remember the dismissal, so the hover pill never comes
+   * back on its own (only `resetDismissed()` or the host's own switch do).
+   */
+  dismiss() {
+    this._dismiss();
+    return this;
+  }
+
+  /**
+   * Feed the draft length from the host (for example a `useInput` selector)
+   * instead of watching the editor DOM. `initial` snaps the frost straight to
+   * its resting state, without the melt animation, for a draft that already
+   * holds text when the effect mounts.
+   */
+  setTextLength(length, initial = false) {
+    const len = Math.max(0, Math.round(Number(length) || 0));
+    if (initial) {
+      this.textLen = len;
+      this.prevLen = len;
+      this.growTarget = this._growFor(len);
+      this.grow = this.growTarget;
+      this.overlayDirty = true;
+      return this;
+    }
+    this._onText(len);
+    return this;
+  }
+
   /** Force a palette ('dark' | 'light'); 'auto' goes back to detection. */
   setTheme(name) {
     this.o.theme = name === 'dark' || name === 'light' ? name : 'auto';
@@ -682,6 +713,12 @@ export class SeasonalTouches {
   setSettingsButton(on) {
     this.o.settingsButton = !!on;
     if (!this.mounted) return this;
+    if (this.o.dom) {
+      // 外部模式下 ⚙ 由调用方渲染（React 负责它的 DOM），引擎只负责显示/隐藏。
+      if (this.gear) this.gear.style.display = on ? '' : 'none';
+      this._syncButtons();
+      return this;
+    }
     if (!on && this.gear) {
       this._closeSettings();
       if (this.gear.parentNode) this.gear.parentNode.removeChild(this.gear);
@@ -703,6 +740,11 @@ export class SeasonalTouches {
     this.o.zIndex = z;
     if (!this.mounted) return this;
     if (this.sky) this.sky.style.zIndex = String(z);
+    if (this.o.dom) {
+      // 外部模式：层级只写在我们自己的天空层上，绝不给宿主元素加 isolation。
+      this._applyPillZ();
+      return this;
+    }
     const t = this.target;
     if (z < 0 && this.win.getComputedStyle(t).isolation !== 'isolate') {
       this.restore.push([t, 'isolation', t.style.isolation || null]);
@@ -825,7 +867,9 @@ export class SeasonalTouches {
     if (this.themeMo) this.themeMo.disconnect();
     this._closeMenu();
     this._closeSettings();
-    for (const el of [this.sky, this.cardWrap, this.hit, this.btn, this.chip, this.gear]) if (el && el.parentNode) el.parentNode.removeChild(el);
+    // 外部模式下这些节点归调用方（React）所有：引擎先卸载，React 再把节点摘掉；
+    // 引擎提前 removeChild 会让 React 之后的 removeChild 找不到父节点而抛错。
+    if (!this.o.dom) for (const el of [this.sky, this.cardWrap, this.hit, this.btn, this.chip, this.gear]) if (el && el.parentNode) el.parentNode.removeChild(el);
     for (const [node, prop, value] of this.restore) {
       if (value === null) node.style.removeProperty(prop);
       else node.style[prop] = value;
@@ -950,69 +994,103 @@ export class SeasonalTouches {
   _build() {
     const doc = this.doc;
     const t = this.target;
+    // 「外部 DOM 模式」：调用方（例如 DSH 插件的槽位条目）已经用自己的框架渲染好了
+    // 全部节点，引擎只往这些节点里画。宿主元素只被「读」——量位置、读圆角——
+    // 不再被改样式、插节点、设 isolation。
+    const ext = this.o.dom || null;
     injectStyle(doc);
 
-    const cs = this.win.getComputedStyle(t);
-    if (cs.position === 'static') {
-      this.restore.push([t, 'position', t.style.position || null]);
-      t.style.position = 'relative';
-    }
-    // A negative sky z-index (used to tuck the effect under host panels) only
-    // works if the target is a stacking context of its own.
-    if (this.o.zIndex < 0 && cs.isolation !== 'isolate') {
-      this.restore.push([t, 'isolation', t.style.isolation || null]);
-      t.style.isolation = 'isolate';
-      this._addedIsolation = true;
-    }
+    if (ext) {
+      // 宿主卡片是几何来源：雪脊贴着它的上沿，霜层铺满它。
+      this.card = ext.card || null;
+      this.ridgeBox = ext.ridgeBox || this.card;
+    } else {
+      const cs = this.win.getComputedStyle(t);
+      if (cs.position === 'static') {
+        this.restore.push([t, 'position', t.style.position || null]);
+        t.style.position = 'relative';
+      }
+      // A negative sky z-index (used to tuck the effect under host panels) only
+      // works if the target is a stacking context of its own.
+      if (this.o.zIndex < 0 && cs.isolation !== 'isolate') {
+        this.restore.push([t, 'isolation', t.style.isolation || null]);
+        t.style.isolation = 'isolate';
+        this._addedIsolation = true;
+      }
 
-    this.card = this._resolveCard();
-    // The ridge belongs on the visible rounded box: when the card is a child of
-    // the target, follow the card; otherwise the target itself.
-    this.ridgeBox =
-      typeof this.o.ridgeBox === 'string'
-        ? doc.querySelector(this.o.ridgeBox)
-        : this.o.ridgeBox || (this.card && this.card !== t && t.contains(this.card) ? this.card : null);
-    if (this.card && this.o.overlay) {
-      const ccs = this.win.getComputedStyle(this.card);
-      if (ccs.isolation !== 'isolate') {
-        this.restore.push([this.card, 'isolation', this.card.style.isolation || null]);
-        this.card.style.isolation = 'isolate';
+      this.card = this._resolveCard();
+      // The ridge belongs on the visible rounded box: when the card is a child of
+      // the target, follow the card; otherwise the target itself.
+      this.ridgeBox =
+        typeof this.o.ridgeBox === 'string'
+          ? doc.querySelector(this.o.ridgeBox)
+          : this.o.ridgeBox || (this.card && this.card !== t && t.contains(this.card) ? this.card : null);
+      if (this.card && this.o.overlay) {
+        const ccs = this.win.getComputedStyle(this.card);
+        if (ccs.isolation !== 'isolate') {
+          this.restore.push([this.card, 'isolation', this.card.style.isolation || null]);
+          this.card.style.isolation = 'isolate';
+        }
       }
     }
 
-    this.sky = doc.createElement('div');
-    this.sky.className = 'st-st-sky';
-    this.sky.style.zIndex = String(this.o.zIndex ?? 2);
-    this.sky.setAttribute('aria-hidden', 'true');
-    this.skyEl = doc.createElement('canvas');
-    this.sky.appendChild(this.skyEl);
-    this.ctx = this.skyEl.getContext('2d');
+    if (ext) {
+      this.sky = ext.sky;
+      this.skyEl = ext.skyCanvas;
+      this.sky.setAttribute('aria-hidden', 'true');
+      // 外部渲染的天空层：层级照常写在我们自己的节点上（负数 = 钻到宿主面板下面）。
+      this.sky.style.zIndex = String(this.o.zIndex ?? 2);
+      this.ctx = this.skyEl.getContext('2d');
+      // 右键触发条由外部渲染（它要挂官方 useContextMenu 的事件属性），引擎不创建。
+      this.hit = null;
+    } else {
+      this.sky = doc.createElement('div');
+      this.sky.className = 'st-st-sky';
+      this.sky.style.zIndex = String(this.o.zIndex ?? 2);
+      this.sky.setAttribute('aria-hidden', 'true');
+      this.skyEl = doc.createElement('canvas');
+      this.sky.appendChild(this.skyEl);
+      this.ctx = this.skyEl.getContext('2d');
 
-    this.hit = doc.createElement('div');
-    this.hit.className = 'st-st-ridge-hit';
-    this.hit.style.top = '-8px';
-    this.hit.style.left = '16px';
-    this.hit.style.right = '16px';
-    this.hit.style.height = '8px';
-    if (!this.o.contextMenu && !this.o.interactive) this.hit.style.pointerEvents = 'none';
+      this.hit = doc.createElement('div');
+      this.hit.className = 'st-st-ridge-hit';
+      this.hit.style.top = '-8px';
+      this.hit.style.left = '16px';
+      this.hit.style.right = '16px';
+      this.hit.style.height = '8px';
+      if (!this.o.contextMenu && !this.o.interactive) this.hit.style.pointerEvents = 'none';
+    }
 
     if (this.o.hideButton) {
-      this.btn = doc.createElement('button');
-      this.btn.type = 'button';
-      this.btn.className = 'st-st-hide';
-      this.btn.setAttribute('aria-label', 'Hide Seasonal Touches');
-      this.btn.title = 'Hide Seasonal Touches';
-      this.btn.dataset.show = '0';
-      forceStyles(this.btn, PILL_STYLES);
-      this.btn.style.top = `${-(this.o.above - 4)}px`;
-      this.btn.style.right = '-12px';
-      this.btn.innerHTML = `<span></span><span class="st-st-x">✕</span>`;
-      this.btn.querySelector('span').textContent = this.kind.label;
-      this.btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this._dismiss();
-      });
+      if (ext && ext.btn) {
+        // 外部渲染的 Hide 按钮：结构归 React，引擎只接点击、设样式和文案。
+        this.btn = ext.btn;
+        this.btn.dataset.show = '0';
+        forceStyles(this.btn, PILL_STYLES);
+        this.btn.querySelector('span').textContent = this.kind.label;
+        this.btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this._dismiss();
+        });
+      } else {
+        this.btn = doc.createElement('button');
+        this.btn.type = 'button';
+        this.btn.className = 'st-st-hide';
+        this.btn.setAttribute('aria-label', 'Hide Seasonal Touches');
+        this.btn.title = 'Hide Seasonal Touches';
+        this.btn.dataset.show = '0';
+        forceStyles(this.btn, PILL_STYLES);
+        this.btn.style.top = `${-(this.o.above - 4)}px`;
+        this.btn.style.right = '-12px';
+        this.btn.innerHTML = `<span></span><span class="st-st-x">✕</span>`;
+        this.btn.querySelector('span').textContent = this.kind.label;
+        this.btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this._dismiss();
+        });
+      }
     }
 
     if (this.o.restoreChip) {
@@ -1036,16 +1114,26 @@ export class SeasonalTouches {
 
     if (this.o.settingsButton) this._createGear();
 
-    t.appendChild(this.sky);
-    t.appendChild(this.hit);
-    if (this.btn) t.appendChild(this.btn);
-    if (this.chip) t.appendChild(this.chip);
-    if (this.gear) t.appendChild(this.gear);
+    if (!ext) {
+      t.appendChild(this.sky);
+      t.appendChild(this.hit);
+      if (this.btn) t.appendChild(this.btn);
+      if (this.chip) t.appendChild(this.chip);
+      if (this.gear) t.appendChild(this.gear);
+    }
 
     if (this.card && this.o.overlay) {
-      this.cardWrap = doc.createElement('div');
-      this.cardWrap.className = 'st-st-card';
-      this.cardWrap.setAttribute('aria-hidden', 'true');
+      if (ext && ext.cardWrap && ext.cardCanvas) {
+        // 外部渲染的霜层：包裹层和画布都已存在，引擎只接管尺寸、圆角与裁剪。
+        this.cardWrap = ext.cardWrap;
+        this.cardEl = ext.cardCanvas;
+        this.cardWrap.setAttribute('aria-hidden', 'true');
+      } else {
+        this.cardWrap = doc.createElement('div');
+        this.cardWrap.className = 'st-st-card';
+        this.cardWrap.setAttribute('aria-hidden', 'true');
+        this.cardEl = doc.createElement('canvas');
+      }
       // Inline + !important: the host stylesheet must not be able to un-clip the
       // frost (that is what let it spill past the card's rounded corners).
       forceStyles(this.cardWrap, {
@@ -1063,7 +1151,6 @@ export class SeasonalTouches {
         'z-index': String(this.o.overlayZ),
         'border-radius': '0px',
       });
-      this.cardEl = doc.createElement('canvas');
       forceStyles(this.cardEl, {
         position: 'absolute',
         left: '0px',
@@ -1074,8 +1161,10 @@ export class SeasonalTouches {
         border: '0px',
         'pointer-events': 'none',
       });
-      this.cardWrap.appendChild(this.cardEl);
-      this.card.appendChild(this.cardWrap);
+      if (!ext) {
+        this.cardWrap.appendChild(this.cardEl);
+        this.card.appendChild(this.cardWrap);
+      }
       this.octx = this.cardEl.getContext('2d');
     }
 
@@ -1094,6 +1183,22 @@ export class SeasonalTouches {
 
   _createGear() {
     const doc = this.doc;
+    const ext = this.o.dom;
+    if (ext && ext.gear) {
+      // 外部渲染的 ⚙：结构归 React，引擎只接点击和样式。
+      const adopted = ext.gear;
+      adopted.dataset.show = '0';
+      forceStyles(adopted, Object.assign({}, PILL_STYLES, { width: '24px', padding: '0' }));
+      adopted.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (this.settingsPanel) this._closeSettings();
+        else this._openSettings();
+      });
+      this.gear = adopted;
+      this._applyUiVars();
+      return adopted;
+    }
     const gear = doc.createElement('button');
     gear.type = 'button';
     gear.className = 'st-st-gear';
@@ -1137,12 +1242,16 @@ export class SeasonalTouches {
   _wire() {
     const doc = this.doc;
     const win = this.win;
+    const ext = this.o.dom;
+    // 外部模式下 target 是我们自己的 0 高度根节点，它自己永远不会变尺寸；
+    // 真正会变的是宿主卡片（草稿变多、面板出现），所以观察卡片。
+    const observed = ext && this.card ? this.card : this.target;
 
     this.ro = new win.ResizeObserver(() => {
       this._measure();
       this._draw();
     });
-    this.ro.observe(this.target);
+    this.ro.observe(observed);
 
     if (win.IntersectionObserver) {
       this.io = new win.IntersectionObserver(
@@ -1154,7 +1263,7 @@ export class SeasonalTouches {
         },
         { rootMargin: '120px' },
       );
-      this.io.observe(this.target);
+      this.io.observe(observed);
     }
 
     this._on(doc, 'visibilitychange', () => {
@@ -1184,6 +1293,13 @@ export class SeasonalTouches {
       });
     }
 
+    if (ext) {
+      // 外部模式：打字联动由调用方通过 setTextLength 喂进来；主题由调用方通过
+      // setTheme 指定（它读的是 --dsw-* 主题变量）。引擎不再扫宿主 DOM。
+      this.input = null;
+      return;
+    }
+
     this.input = typeof this.o.input === 'string' ? doc.querySelector(this.o.input) : this.o.input || findInput(this.target);
     this._watchInput();
 
@@ -1207,7 +1323,7 @@ export class SeasonalTouches {
 
   _watchInput() {
     const el = this.input;
-    if (!el) return;
+    if (!el || this.o.dom) return;
     const handler = () => this._onText(textLengthOf(el));
     this._on(el, 'input', handler);
     this._on(el, 'keyup', handler);
@@ -1719,7 +1835,16 @@ export class SeasonalTouches {
         const r = this.o.frostRadius != null ? clamp(num(this.o.frostRadius, 0), 0, 200) : null;
         const radiusCss = `${r ?? radii.tl}px ${r ?? radii.tr}px ${r ?? radii.br}px ${r ?? radii.bl}px`;
         const wrap = this.cardWrap;
-        for (const side of ['top', 'left', 'right', 'bottom']) wrap.style.setProperty(side, `${inset}px`, 'important');
+        if (this.o.dom) {
+          // 外部模式：包裹层的包含块是我们 0 高度的根节点，bottom 撑不开它，
+          // 所以直接给显式的宽高。
+          wrap.style.setProperty('top', `${inset}px`, 'important');
+          wrap.style.setProperty('left', `${inset}px`, 'important');
+          wrap.style.setProperty('width', `${cw}px`, 'important');
+          wrap.style.setProperty('height', `${ch}px`, 'important');
+        } else {
+          for (const side of ['top', 'left', 'right', 'bottom']) wrap.style.setProperty(side, `${inset}px`, 'important');
+        }
         wrap.style.setProperty('border-radius', radiusCss, 'important');
         wrap.style.setProperty('clip-path', `inset(0px round ${radiusCss})`, 'important');
         this.cardEl.style.setProperty('width', `${cw}px`, 'important');
@@ -2274,7 +2399,7 @@ export class SeasonalTouches {
   }
 
   _pollInput() {
-    if (this.o.input) return;
+    if (this.o.input || this.o.dom) return;
     const el = findInput(this.target);
     if (el !== this.input) {
       this.input = el;

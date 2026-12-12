@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 // Offline check of lib/client.js against a simulated DSH client:
-// a fake window.__ModuleLoader__, a minimal React (createElement/useRef/useState/useEffect),
-// a fake ctx.slots implementation and a DSH-shaped composer DOM.
-// Usage: node scripts/test-dsh-bundle.mjs [--browser <path>]
+//   - DOM + CSS shaped like the real host (composer seat / stack / card / overlay anchor,
+//     with the host's real stacking rules copied from InputBar.module.css and
+//     ConversationRoot.module.css), one session composer and one blank-session composer;
+//   - a fake window.__ModuleLoader__ and a minimal React (createElement / useRef /
+//     useState / useEffect) with a tiny DOM renderer, so slot entries really render;
+//   - a fake ctx.slots and a fake contextMenus service.
+// Usage: node scripts/test-bundle.mjs [--browser <path>]
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -55,6 +59,248 @@ const log = (ok, name, detail = '') => {
   if (!ok) failed += 1;
 };
 
+// ---- the simulated host -------------------------------------------------
+// CSS: the rules that matter for layering, copied from the host's CSS modules
+// (class names are kept as-is; a real build hashes them).
+const HOST_CSS = `
+:root{--dsw-alias-label-primary:#e7eaf0;--dsw-alias-bg-layer-1:#1f232b;--dsw-alias-bg-layer-2:#262b35;--dsw-alias-bg-layer-3:#3a4150;
+  --dsw-alias-border-l2:rgba(255,255,255,.12);--dsw-alias-interactive-bg-hover:rgba(255,255,255,.08);--dsw-alias-label-caption:#8b93a3;
+  --dsw-alias-state-business-primary:#4c7dff;--dsw-radius-panel:28px}
+html,body{margin:0;height:100%;background:#0f1115;color:var(--dsw-alias-label-primary);font:14px/24px system-ui,-apple-system,"Segoe UI",sans-serif}
+.root{position:relative;display:flex;flex-direction:column;height:100%;min-width:0;background:#0f1115}
+.root[data-phase='hero']{isolation:isolate}
+.body{position:relative;display:flex;flex:1;flex-direction:column;min-height:0;--dsh-chat-content-width:680px;
+  --dsh-composer-card-max-width:calc(var(--dsh-chat-content-width) + 32px);--dsh-composer-side-clearance:16px}
+.scrollBody{display:flex;flex:1;flex-direction:column;min-height:0;margin-right:2px;overflow-y:auto;scrollbar-gutter:stable}
+.filler{flex:1 0 auto;min-height:40px}
+.composerStack{--dsh-composer-stack-gap:6px;display:flex;flex-direction:column;gap:var(--dsh-composer-stack-gap)}
+.composerHero{align-self:center;gap:8px;padding-bottom:32px;width:min(calc(var(--dsh-composer-card-max-width) + 2 * var(--dsh-composer-side-clearance)),100%);z-index:1}
+.composerSeat{display:flex;flex:none;flex-direction:column;--dsh-composer-text-max-height:336px}
+.root[data-phase='active']{overflow:hidden}
+.root[data-phase='active'] .composerSeat{position:sticky;bottom:0;margin-top:auto;z-index:9;will-change:transform;overflow-anchor:none;
+  background:linear-gradient(180deg,color-mix(in srgb,#0f1115 0%,transparent) 0px,#0f1115 36px)}
+.root[data-phase='hero'] .scrollBody{justify-content:center;overflow-y:auto}
+.dockPanel{height:72px;margin:0 16px;border-radius:12px;background:#2a2f3a;display:grid;place-items:center;color:#cfd6e4}
+.ibroot{display:flex;flex-direction:column;align-items:center;padding:0 var(--dsh-composer-side-clearance) 4px}
+.card{box-sizing:border-box;position:relative;display:flex;flex-direction:column;gap:12px;width:100%;max-width:var(--dsh-composer-card-max-width);
+  padding-top:8px;border:0;border-radius:var(--dsw-radius-panel);background:#1a1e26;box-shadow:0 0 0 1px var(--dsw-alias-border-l2),0 8px 24px rgba(0,0,0,.35);font-size:14px;line-height:24px}
+.overlayAnchor{position:absolute;inset:0 0 auto;height:0}
+.scroll{max-height:var(--dsh-composer-text-max-height);overflow-y:auto;margin-right:4px}
+.grow{position:relative}
+.input{box-sizing:border-box;min-height:36px;padding:4px 8px 0 14px;color:var(--dsw-alias-label-primary);outline:none;white-space:pre-wrap}
+.row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:2px 8px 6px;min-width:0;container-type:inline-size}
+.tools,.modes,.trailing{display:flex;align-items:center;min-width:0;gap:12px}
+.trailing{flex:none;margin-left:auto}
+.add{display:grid;place-items:center;flex:none;width:28px;height:28px;border:none;border-radius:999px;background:#3a4150;color:#fff}
+.primary{display:grid;place-items:center;flex:none;width:34px;height:34px;border:none;border-radius:999px;background:#3964FE;color:#fff;transform:translateY(-2px)}
+`;
+
+const composerHtml = (opts) => `
+<div class="root" data-phase="${opts.phase}" style="height:${opts.height}px">
+  <div class="body">
+    <div class="scrollBody">
+      <div class="filler"></div>
+      <div class="composerSeat" data-composer-seat>
+        <div class="composerStack${opts.phase === 'hero' ? ' composerHero' : ''}">
+          ${opts.dock ? '<div class="dockPanel">queue dock</div>' : ''}
+          <div class="ibroot">
+            <div class="card" data-composer-card tabindex="-1">
+              ${opts.session ? '<div class="overlayAnchor" data-composer-overlay><div data-slot="conversation.input.overlay" style="display:contents"></div></div>' : ''}
+              <div class="scroll"><div class="grow"><div class="input" data-composer-input contenteditable="true" role="textbox">${opts.text}</div></div></div>
+              <div class="row"><div class="tools"><button class="add">+</button><span>Plan</span></div><div class="trailing"><button class="primary">send</button></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>`;
+
+const PAGE_SETUP = `(() => {
+  const style = document.createElement('style');
+  style.textContent = ${JSON.stringify(HOST_CSS)};
+  document.head.appendChild(style);
+  document.body.innerHTML =
+    ${JSON.stringify(composerHtml({ phase: 'active', height: 380, dock: true, session: true, text: '' }))} +
+    ${JSON.stringify(composerHtml({ phase: 'hero', height: 300, dock: false, session: false, text: '' }))};
+
+  // about:blank 没有 localStorage（会抛 SecurityError），用一个内存版顶替。
+  const store = new Map();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+      removeItem: (k) => { store.delete(k); },
+      clear: () => store.clear(),
+    },
+  });
+  window.__ModuleLoader__ = { registrations: [], load(reg) { this.registrations.push(reg); } };
+  window.__slots = { items: [] };
+  window.__effects = [];
+  window.__menus = {
+    registrations: [],
+    opens: [],
+    register(contribution) {
+      this.registrations.push(contribution);
+      return () => { this.registrations = this.registrations.filter((c) => c !== contribution); };
+    },
+    open(target, point) { this.opens.push({ target, point }); },
+  };
+  window.__input = { draft: '' };
+
+  // ---- minimal React with a tiny DOM renderer ----
+  // 真实 React 重渲染时会复用 DOM 节点（只改变化的属性），引擎握着的节点因此一直有效；
+  // 这里的 diff 做同一件事：同位置、同标签就复用旧节点，否则新建。它也只清理自己建过的节点，
+  // 不碰引擎往按钮里塞的文字（React 同样不会动它不认识的子节点）。
+  let current = null;
+  const React = {
+    createElement(type, props, ...children) {
+      return { type, props: props || {}, children: children.flat(Infinity) };
+    },
+    useRef(initial) {
+      const h = current.hooks[current.index] ??= {};
+      current.index += 1;
+      h.ref ??= { current: initial };
+      return h.ref;
+    },
+    useState(initial) {
+      const h = current.hooks[current.index] ??= {};
+      current.index += 1;
+      if (!('state' in h)) h.state = typeof initial === 'function' ? initial() : initial;
+      const set = (value) => {
+        h.state = typeof value === 'function' ? value(h.state) : value;
+        h.root.rerender();
+      };
+      return [h.state, set];
+    },
+    useEffect(fn, deps) {
+      const h = current.hooks[current.index] ??= {};
+      current.index += 1;
+      h.effect = fn;
+      h.deps = deps;
+    },
+  };
+  function setProps(el, props) {
+    el.__handlers ??= {};
+    for (const [key, value] of Object.entries(props)) {
+      if (key === 'ref') {
+        if (typeof value === 'function') value(el);
+        else if (value) value.current = el;
+      } else if (key === 'style' && value && typeof value === 'object') {
+        Object.assign(el.style, value);
+      } else if (key.startsWith('on') && typeof value === 'function') {
+        const type = key.slice(2).toLowerCase();
+        if (el.__handlers[type]) el.removeEventListener(type, el.__handlers[type]);
+        el.__handlers[type] = value;
+        el.addEventListener(type, value);
+      } else if (key === 'className') {
+        el.className = value;
+      } else if (value !== undefined && value !== null && value !== false) {
+        el.setAttribute(key, value === true ? '' : String(value));
+      }
+    }
+  }
+  function diff(old, node) {
+    if (node === null || node === undefined || typeof node === 'boolean') return null;
+    if (typeof node === 'string' || typeof node === 'number') {
+      const text = String(node);
+      if (old && old.nodeType === 3 && old.__vnode) {
+        if (old.nodeValue !== text) old.nodeValue = text;
+        return old;
+      }
+      const created = document.createTextNode(text);
+      created.__vnode = true;
+      return created;
+    }
+    if (Array.isArray(node)) {
+      const frag = document.createDocumentFragment();
+      for (const child of node) {
+        const built = diff(null, child);
+        if (built) frag.appendChild(built);
+      }
+      return frag;
+    }
+    if (typeof node.type === 'function') return diff(old, node.type(Object.assign({}, node.props, { children: node.children })));
+    const tag = String(node.type).toUpperCase();
+    let el;
+    if (old && old.nodeType === 1 && old.tagName === tag && old.__vnode) {
+      el = old;
+    } else {
+      el = document.createElement(node.type);
+      el.__vnode = true;
+    }
+    setProps(el, node.props);
+    const oldKids = [...el.childNodes];
+    const next = [];
+    node.children.forEach((child, i) => {
+      const built = diff(oldKids[i] || null, child);
+      if (built) next.push(built);
+    });
+    for (const kid of next) el.appendChild(kid);
+    for (let i = next.length; i < oldKids.length; i++) if (oldKids[i].__vnode && oldKids[i].parentNode === el) el.removeChild(oldKids[i]);
+    return el;
+  }
+  function render(Component, container, props) {
+    const instance = { hooks: [], props, container, node: null };
+    const runEffects = () => {
+      for (const h of instance.hooks) {
+        if (!h.effect) continue;
+        const deps = h.deps;
+        const same = h.ran && deps && h.prevDeps && deps.length === h.prevDeps.length && deps.every((d, i) => Object.is(d, h.prevDeps[i]));
+        if (same) continue;
+        if (h.cleanup) h.cleanup();
+        h.cleanup = h.effect() || null;
+        h.prevDeps = deps;
+        h.ran = true;
+      }
+    };
+    instance.rerender = (nextProps) => {
+      if (nextProps) instance.props = nextProps;
+      current = { hooks: instance.hooks, index: 0 };
+      const element = Component(instance.props);
+      current = null;
+      const node = diff(instance.node, element);
+      if (node !== instance.node) {
+        if (instance.node && instance.node.parentNode) instance.node.parentNode.removeChild(instance.node);
+        container.appendChild(node);
+        instance.node = node;
+      }
+      runEffects();
+    };
+    instance.unmount = () => {
+      for (const h of instance.hooks) if (h.cleanup) h.cleanup();
+      if (instance.node && instance.node.parentNode) instance.node.parentNode.removeChild(instance.node);
+      instance.node = null;
+    };
+    for (const h of instance.hooks) h.root = instance;
+    instance.rerender();
+    return instance;
+  }
+  window.__ReactStub = React;
+  window.__render = render;
+
+  // 官方标准 props 的替身
+  window.__stdProps = (sessionId) => ({
+    sessionId,
+    useInput: (selector) => selector(window.__input),
+    useContextMenu: () => ({
+      getTriggerProps: (target, handlers = {}) => ({
+        ...handlers,
+        onContextMenu(event) {
+          handlers.onContextMenu?.(event);
+          if (event.defaultPrevented) return;
+          event.preventDefault();
+          event.stopPropagation();
+          window.__menus.open(target, { x: event.clientX, y: event.clientY });
+        },
+        onKeyDown() {},
+      }),
+    }),
+  });
+  return true;
+})()`;
+
 let cdp;
 try {
   cdp = await new Cdp(await endpoint()).connect();
@@ -65,40 +311,7 @@ try {
   cdp.on('Runtime.exceptionThrown', (p) => errors.push(p.exceptionDetails?.exception?.description || p.exceptionDetails?.text || 'exception'));
   await s.send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 700, deviceScaleFactor: 2, mobile: false });
 
-  const cardHtml = (label) =>
-    `<div data-composer-seat style="padding:0 24px 24px"><div data-composer-card tabindex="-1" style="position:relative;max-width:720px;margin:0 auto;border-radius:22px;background:#1a1e26;border:1px solid rgba(255,255,255,.14);padding:14px 16px 10px"><div data-composer-input contenteditable="true" role="textbox" style="min-height:44px;outline:none">${label}</div><div data-composer-dock style="display:flex;gap:8px;padding-top:8px;color:#8b93a3;font-size:12px"><span>model</span></div></div></div>`;
-
-  await s.eval(`(() => {
-    document.documentElement.setAttribute('data-theme', 'dark');
-    document.body.style.cssText = 'margin:0;min-height:100vh;display:flex;flex-direction:column;justify-content:flex-end;gap:40px;background:#0f1115;color:#e7eaf0;font:14px system-ui';
-    document.body.innerHTML = ${JSON.stringify(cardHtml('session composer'))};
-    window.__ModuleLoader__ = { registrations: [], load(reg) { this.registrations.push(reg); } };
-    window.__slots = { items: [] };
-    window.__effects = [];
-    window.__ReactStub = (() => {
-      const hooks = [];
-      const states = [];
-      let stateIndex = 0;
-      const React = {
-        createElement(type, props, ...children) { return { type, props: props || {}, children }; },
-        useRef(initial) { return { current: initial }; },
-        useState(initial) {
-          const i = stateIndex++;
-          if (states[i] === undefined) states[i] = typeof initial === 'function' ? initial() : initial;
-          return [states[i], (v) => { states[i] = typeof v === 'function' ? v(states[i]) : v; }];
-        },
-        useEffect(fn) { hooks.push(fn); },
-        __resetStates() { stateIndex = 0; },
-        __runEffects() {
-          const cleanups = hooks.splice(0).map((fn) => fn());
-          React.__cleanups = (React.__cleanups || []).concat(cleanups.filter((c) => typeof c === 'function'));
-        },
-      };
-      return React;
-    })();
-    return true;
-  })()`);
-
+  await s.eval(PAGE_SETUP);
   await s.eval(bundle);
   const reg = await s.eval(`(() => {
     const r = window.__ModuleLoader__.registrations[0];
@@ -117,6 +330,7 @@ try {
   const applied = await s.eval(`(() => {
     const ctx = {
       effect(fn) { const dispose = fn(); window.__effects.push(dispose); return dispose; },
+      get(name) { return name === 'contextMenus' ? window.__menus : undefined; },
       slots: {
         inject(name, factory) {
           const created = factory();
@@ -127,81 +341,215 @@ try {
         register(def, component) { return { def, component }; },
       },
     };
-    window.__mod.apply(ctx, { season: 'winter', theme: 'auto', intensity: 1, above: 101 });
-    return { effects: window.__effects.length, slots: window.__slots.items.map((i) => ({ name: i.name, id: i.def && i.def.id, label: i.def && i.def.label })) };
+    window.__mod.apply(ctx, { season: 'winter', theme: 'auto', intensity: 1, above: 101, settingsButton: true });
+    return {
+      effects: window.__effects.length,
+      slots: window.__slots.items.map((i) => ({ name: i.name, id: i.def && i.def.id, key: i.def && i.def.key })),
+      menus: window.__menus.registrations.map((c) => ({ id: c.id, target: c.target })),
+    };
   })()`);
-  log(applied.effects === 2, 'apply() registers two effects (cards + settings)', `effects=${applied.effects}`);
   log(applied.slots.some((x) => x.name === 'settings.section' && x.id === 'seasonal-touches'), 'registers a settings.section page', JSON.stringify(applied.slots));
+  log(applied.slots.some((x) => x.name === 'conversation.input.overlay' && x.id === 'seasonal-touches'), 'registers into conversation.input.overlay', JSON.stringify(applied.slots));
+  log(applied.slots.some((x) => x.name === 'contextMenu.icon' && x.key === 'seasonal-touches.check'), 'registers the context-menu check icon', JSON.stringify(applied.slots));
+  log(applied.menus.some((m) => m.target === 'seasonal-touches'), 'registers a contextMenus contribution', JSON.stringify(applied.menus));
+
+  // The blank-session composer gets the DOM fallback; the session composer must stay untouched.
+  await sleep(400);
+  const fallback = await s.eval(`(() => ({
+    mounted: (window.__dshSeasonalTouches || []).length,
+    skies: document.querySelectorAll('.st-st-sky').length,
+    onHeroSeat: document.querySelectorAll('.root[data-phase="hero"] [data-composer-seat] > .st-st-sky').length,
+    onSessionSeat: document.querySelectorAll('.root[data-phase="active"] [data-composer-seat] > .st-st-sky').length,
+    frostInHeroCard: document.querySelectorAll('.root[data-phase="hero"] [data-composer-card] > .st-st-card').length,
+    frostInSessionCard: document.querySelectorAll('.root[data-phase="active"] [data-composer-card] > .st-st-card').length,
+  }))()`);
+  log(
+    fallback.mounted === 1 && fallback.skies === 1 && fallback.onHeroSeat === 1 && fallback.onSessionSeat === 0 && fallback.frostInHeroCard === 1 && fallback.frostInSessionCard === 0,
+    'fallback mounts on the blank-session composer only (session card untouched)',
+    JSON.stringify(fallback),
+  );
+
+  // Render the slot entry the way the host would.
+  const slot = await s.eval(`(() => {
+    const entry = window.__slots.items.find((i) => i.name === 'conversation.input.overlay');
+    const outlet = document.querySelector('[data-composer-overlay] [data-slot="conversation.input.overlay"]');
+    window.__slotRoot = window.__render(entry.component, outlet, window.__stdProps('sess-1'));
+    return { rendered: !!window.__slotRoot.node };
+  })()`);
+  log(slot.rendered, 'the overlay entry renders into the card overlay anchor');
 
   await sleep(500);
-  const first = await s.eval(`(() => ({
-    mounted: (window.__dshSeasonalTouches || []).length,
-    sky: document.querySelectorAll('.st-st-sky').length,
-    onSeat: !!document.querySelector('[data-composer-seat] .st-st-sky'),
-    zIndex: getComputedStyle(document.querySelector('.st-st-sky')).zIndex,
-    frost: document.querySelectorAll('[data-composer-card] .st-st-card').length,
-    state: window.__dshSeasonalTouches && window.__dshSeasonalTouches[0] ? window.__dshSeasonalTouches[0].state : null,
-  }))()`);
-  log(first.mounted === 1 && first.onSeat && first.frost === 1 && first.zIndex === '-1', 'sky mounts on the card parent (z-index -1) and frost inside the card', JSON.stringify({ ...first, state: undefined }));
+  const session = await s.eval(`(() => {
+    const card = document.querySelector('.root[data-phase="active"] [data-composer-card]');
+    const anchor = card.querySelector('[data-composer-overlay]');
+    const sky = anchor.querySelector('.st-st-sky');
+    const skyCanvas = sky && sky.querySelector('canvas');
+    const frost = anchor.querySelector('.st-st-card');
+    const frostCanvas = frost && frost.querySelector('canvas');
+    const btn = anchor.querySelector('.st-st-hide');
+    const gear = anchor.querySelector('.st-st-gear');
+    const hit = anchor.querySelector('.st-st-ridge-hit');
+    const r = (el) => { const b = el.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height)]; };
+    const cardRect = r(card), skyRect = r(skyCanvas), frostRect = r(frost);
+    const seat = card.closest('[data-composer-seat]');
+    const fx = window.__dshSeasonalTouches[window.__dshSeasonalTouches.length - 1];
+    return {
+      mounted: (window.__dshSeasonalTouches || []).length,
+      skiesOnSeat: seat.querySelectorAll(':scope > .st-st-sky').length,
+      skyZ: getComputedStyle(sky).zIndex,
+      frostZ: getComputedStyle(frost).zIndex,
+      cardIsolation: getComputedStyle(card).isolation,
+      cardInlineStyle: card.getAttribute('style'),
+      seatInlineStyle: seat.getAttribute('style'),
+      card: cardRect,
+      sky: skyRect,
+      skyAboveCard: cardRect[1] - skyRect[1],
+      frost: frostRect,
+      frostMatchesCard: frostRect[0] === cardRect[0] && frostRect[1] === cardRect[1] && frostRect[2] === cardRect[2] && frostRect[3] === cardRect[3],
+      engineOwnsNodes: fx.cardWrap === frost && fx.cardEl === frostCanvas && fx.sky === sky && fx.skyEl === skyCanvas && fx.btn === btn && fx.gear === gear,
+      hasHit: !!hit,
+      state: window.__dshSeasonalTouches.map((f) => f.state.season),
+      theme: window.__dshSeasonalTouches.map((f) => f.state.theme),
+    };
+  })()`);
+  log(session.mounted === 2 && session.skiesOnSeat === 0, 'the session effect comes from the slot (nothing mounted on the seat)', JSON.stringify({ mounted: session.mounted, skiesOnSeat: session.skiesOnSeat }));
+  log(session.engineOwnsNodes, 'the engine draws into the nodes React rendered');
+  log(session.skyZ === '-1' && session.frostZ === 'auto', 'sky is at z-index -1, frost has no z-index', JSON.stringify({ skyZ: session.skyZ, frostZ: session.frostZ }));
+  log(session.skyAboveCard === 101, 'the sky canvas sits 101px above the card top edge', JSON.stringify({ card: session.card, sky: session.sky }));
+  log(session.frostMatchesCard, 'the frost layer covers the card exactly', JSON.stringify(session.frost));
+  log(session.cardIsolation === 'auto' && !session.cardInlineStyle && !session.seatInlineStyle, 'the host card and seat are not styled by the plugin', JSON.stringify({ isolation: session.cardIsolation, card: session.cardInlineStyle, seat: session.seatInlineStyle }));
+  log(session.hasHit, 'the right-click strip is rendered by the entry');
+  log(session.state.length === 2 && session.state.every((x) => x === 'winter'), 'both instances run the configured season', JSON.stringify(session.state));
+  log(session.theme.every((x) => x === 'dark'), 'theme is resolved from the --dsw-* variables (dark probe)', JSON.stringify(session.theme));
 
-  // A second composer appears (the "new session" hero) — the watcher must pick it up.
-  await s.eval(`(() => { const d = document.createElement('div'); d.innerHTML = ${JSON.stringify(cardHtml('hero composer'))}; document.body.insertBefore(d.firstElementChild, document.body.firstElementChild); return true; })()`);
-  await sleep(1800);
-  const second = await s.eval(`(() => ({
-    mounted: (window.__dshSeasonalTouches || []).length,
-    sky: document.querySelectorAll('.st-st-sky').length,
-    onBoth: document.querySelectorAll('[data-composer-seat] .st-st-sky').length,
-  }))()`);
-  log(second.mounted === 2 && second.onBoth === 2, 'a newly added composer is picked up too', JSON.stringify(second));
+  // Paint order on the session card: the frost must sit above the card background and
+  // below the draft text and the toolbar row.
+  const order = await s.eval(`(() => {
+    const card = document.querySelector('.root[data-phase="active"] [data-composer-card]');
+    const wrap = card.querySelector('.st-st-card');
+    const b = card.getBoundingClientRect();
+    wrap.style.pointerEvents = 'auto';
+    const at = (x, y) => document.elementsFromPoint(x, y).map((el) => el.tagName.toLowerCase() + (el.className ? '.' + String(el.className).split(' ').join('.') : ''));
+    const out = { text: at(b.left + b.width / 2, b.top + 20), toolbar: at(b.left + 60, b.bottom - 20) };
+    wrap.style.pointerEvents = '';
+    return out;
+  })()`);
+  const above = (list, needle, below) => list.indexOf(needle) >= 0 && list.indexOf(below) >= 0 && list.indexOf(needle) < list.indexOf(below);
+  log(
+    above(order.text, 'div.st-st-card', 'div.card') && above(order.text, 'div.input', 'div.st-st-card') && above(order.toolbar, 'div.row', 'div.st-st-card'),
+    'frost paints above the card background and below the text and the toolbar',
+    JSON.stringify(order),
+  );
 
-  // Settings page renders and switching season reaches the engine.
+  // Hover: only the effect area above the card reveals the pills.
+  // Mounting reveals them for a few seconds on purpose (so the control is discoverable),
+  // so wait that window out before testing hover.
+  await sleep(4400);
+  const hover = await s.eval(`(() => {
+    const card = document.querySelector('.root[data-phase="active"] [data-composer-card]');
+    const b = card.getBoundingClientRect();
+    const btn = card.querySelector('.st-st-hide');
+    const gear = card.querySelector('.st-st-gear');
+    const move = (x, y) => window.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y, bubbles: true, buttons: 0 }));
+    move(b.left + b.width / 2, b.top - 40);
+    const above = [btn.dataset.show, gear.dataset.show];
+    move(b.left + b.width / 2, b.top + 30);
+    const inside = [btn.dataset.show, gear.dataset.show];
+    return { above, inside, label: btn.textContent };
+  })()`);
+  log(hover.above[0] === '1' && hover.above[1] === '1' && hover.inside[0] === '0' && hover.inside[1] === '0', 'pills show only while hovering the effect area above the card', JSON.stringify(hover));
+
+  const gearOff = await s.eval(`(() => {
+    const gear = document.querySelector('.root[data-phase="active"] .st-st-gear');
+    const before = getComputedStyle(gear).display;
+    window.__dshSeasonalTouchesConfig.set({ settingsButton: false });
+    const off = getComputedStyle(gear).display;
+    window.__dshSeasonalTouchesConfig.set({ settingsButton: true });
+    return { before, off, on: getComputedStyle(gear).display };
+  })()`);
+  log(gearOff.before !== 'none' && gearOff.off === 'none' && gearOff.on !== 'none', 'the gear follows the settings toggle', JSON.stringify(gearOff));
+
+  // Typing: the draft length comes from useInput. Re-rendering must not detach the
+  // nodes the engine holds on to.
+  const typed = await s.eval(`(() => {
+    const fx = window.__dshSeasonalTouches[window.__dshSeasonalTouches.length - 1];
+    const before = { len: fx.state.textLength, grow: fx.state.growTarget };
+    window.__input.draft = 'hello world';
+    window.__slotRoot.rerender();
+    const after = { len: fx.state.textLength, grow: fx.state.growTarget };
+    const attached = fx.cardEl.isConnected && fx.skyEl.isConnected && fx.btn.isConnected;
+    window.__input.draft = '';
+    window.__slotRoot.rerender();
+    return { before, after, attached, cleared: { len: fx.state.textLength, grow: fx.state.growTarget }, label: fx.btn.textContent };
+  })()`);
+  log(typed.before.len === 0 && typed.after.len === 11 && typed.after.grow < typed.before.grow && typed.cleared.len === 0 && typed.cleared.grow === 1, 'typing melts the frost through useInput, clearing restores it', JSON.stringify(typed));
+  log(typed.attached && typed.label.startsWith('Hide '), 'a re-render keeps the engine nodes and the pill label', JSON.stringify({ attached: typed.attached, label: typed.label }));
+
+  // Right click: the official context menu opens for our target kind.
+  const menu = await s.eval(`(() => {
+    const hit = document.querySelector('.root[data-phase="active"] .st-st-ridge-hit');
+    hit.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 320, clientY: 300 }));
+    const contribution = window.__menus.registrations.find((c) => c.target === 'seasonal-touches');
+    const actions = contribution ? contribution.resolve({ kind: 'seasonal-touches', value: { sessionId: 'sess-1' } }, new AbortController().signal) : [];
+    const season = actions.find((a) => a.id === 'season');
+    const winter = season && season.children.find((c) => c.id === 'season.winter');
+    const spring = season && season.children.find((c) => c.id === 'season.spring');
+    return {
+      opens: window.__menus.opens.length,
+      target: window.__menus.opens[0] && window.__menus.opens[0].target,
+      ids: actions.map((a) => a.id),
+      winterIcon: winter && winter.icon,
+      springIcon: spring && spring.icon,
+      hasWinter: !!winter,
+    };
+  })()`);
+  log(menu.opens === 1 && menu.target && menu.target.kind === 'seasonal-touches' && menu.target.value.sessionId === 'sess-1', 'right click opens the host context menu for our target', JSON.stringify(menu.target));
+  log(menu.ids.join(',') === 'hide,season,theme,intensity,layer' && menu.hasWinter && !!menu.winterIcon && !menu.springIcon, 'the menu lists our actions and marks the current season', JSON.stringify(menu.ids));
+
+  const switched = await s.eval(`(() => {
+    const contribution = window.__menus.registrations.find((c) => c.target === 'seasonal-touches');
+    const actions = contribution.resolve({ kind: 'seasonal-touches', value: {} }, new AbortController().signal);
+    actions.find((a) => a.id === 'season').children.find((c) => c.id === 'season.spring').run();
+    return { seasons: window.__dshSeasonalTouches.map((fx) => fx.state.season), stored: JSON.parse(localStorage.getItem('seasonal-touches.dsh.config')).season };
+  })()`);
+  log(switched.seasons.length === 2 && switched.seasons.every((x) => x === 'spring') && switched.stored === 'spring', 'a menu action reaches every instance and the stored config', JSON.stringify(switched));
+
+  // Settings page renders and its controls still work.
   const pageCheck = await s.eval(`(() => {
     const item = window.__slots.items.find((i) => i.name === 'settings.section');
     if (!item) return { ok: false };
-    const React = window.__ReactStub;
-    React.__resetStates();
-    const el = item.component({});
-    const out = typeof el.type === 'function' ? el.type(el.props) : el;
-    React.__runEffects();
-    const buttons = [];
-    const walk = (node) => {
-      if (Array.isArray(node)) {
-        node.forEach(walk);
-        return;
-      }
-      if (!node || typeof node !== 'object') return;
-      if (node.type === 'button') {
-        const kids = node.children || (node.props && node.props.children) || [];
-        buttons.push((Array.isArray(kids) ? kids : [kids]).filter((k) => typeof k === 'string').join(''));
-      }
-      (node.children || []).forEach(walk);
-      if (node.props && node.props.children) (Array.isArray(node.props.children) ? node.props.children : [node.props.children]).forEach(walk);
-    };
-    walk(out);
-    return { ok: !!out, buttons };
+    const host = document.createElement('div');
+    const root = window.__render(item.component, host, {});
+    const buttons = [...host.querySelectorAll('button')].map((b) => b.textContent);
+    return { ok: !!root.node, buttons };
   })()`);
-  log(pageCheck.ok && pageCheck.buttons.includes('冬') && pageCheck.buttons.includes('春'), 'settings page renders the season controls', JSON.stringify(pageCheck.buttons));
-
-  await s.eval(`(() => { window.__dshSeasonalTouchesConfig.set({ season: 'spring' }); return true; })()`);
-  await sleep(300);
-  const switched = await s.eval(`(() => (window.__dshSeasonalTouches || []).map((fx) => fx.state.season))()`);
-  log(switched.length > 0 && switched.every((x) => x === 'spring'), 'config change reaches every mounted effect', JSON.stringify(switched));
+  log(pageCheck.ok && pageCheck.buttons.includes('冬') && pageCheck.buttons.includes('春') && pageCheck.buttons.includes('自动'), 'settings page renders the season controls', JSON.stringify(pageCheck.buttons));
 
   const outDir = path.join(root, 'docs', 'screenshots');
   fs.mkdirSync(outDir, { recursive: true });
-  await s.eval('(window.__dshSeasonalTouches.forEach((fx) => fx.warmup(8)), true)');
-  await sleep(300);
+  await s.eval('(window.__dshSeasonalTouches.forEach((fx) => fx.warmup(8)), window.__dshSeasonalTouches.forEach((fx) => fx.setSeason("winter")), true)');
+  await sleep(400);
   const shot = path.join(outDir, 'dsh-bundle-sim.png');
   await s.screenshot(shot);
   console.log(`      screenshot -> ${path.relative(root, shot)}`);
 
+  // Unmount the slot entry, then every effect: nothing may be left behind.
   const cleanup = await s.eval(`(() => {
-    const before = document.querySelectorAll('.st-st-sky, .st-st-card, .st-st-hide').length;
+    window.__slotRoot.unmount();
+    const afterSlot = { mounted: (window.__dshSeasonalTouches || []).length, skies: document.querySelectorAll('.st-st-sky').length, frost: document.querySelectorAll('.st-st-card').length };
     for (const fn of window.__effects) if (typeof fn === 'function') fn();
-    const after = document.querySelectorAll('.st-st-sky, .st-st-card, .st-st-hide').length;
-    return { before, after, slots: window.__slots.items.length };
+    return {
+      afterSlot,
+      skies: document.querySelectorAll('.st-st-sky, .st-st-card, .st-st-hide').length,
+      slots: window.__slots.items.length,
+      menus: window.__menus.registrations.length,
+      style: !!document.getElementById('st-seasonal-touches-dsh-style'),
+      engineStyle: !!document.getElementById('st-seasonal-touches-style'),
+      cardStyle: document.querySelector('.root[data-phase="active"] [data-composer-card]').getAttribute('style'),
+    };
   })()`);
-  log(cleanup.before > 0 && cleanup.after === 0, 'unmounting cleans everything up', JSON.stringify(cleanup));
+  log(cleanup.afterSlot.mounted === 1 && cleanup.afterSlot.skies === 1 && cleanup.afterSlot.frost === 1, 'unmounting the slot entry removes only its own effect', JSON.stringify(cleanup.afterSlot));
+  log(cleanup.skies === 0 && cleanup.slots === 0 && cleanup.menus === 0 && !cleanup.style && !cleanup.engineStyle && !cleanup.cardStyle, 'disposing every effect cleans everything up', JSON.stringify(cleanup));
   log(errors.length === 0, 'no exceptions', errors.slice(0, 2).join(' | '));
 } catch (e) {
   log(false, 'script completed', e.message);
