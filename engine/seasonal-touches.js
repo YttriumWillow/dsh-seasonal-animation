@@ -200,6 +200,9 @@ const GUST_DRAG_Y = 1.2;
 const GUST_GRAVITY = 100;
 // 每吹走 1px·列 的积雪扬起多少颗雪尘。按 DSH 实际约 1000px 宽、堆了几秒的雪脊标定到 150–200 颗。
 const GUST_DUST_PER_VOLUME = 0.1;
+// 点击爆雪：两次爆雪至少间隔 BURST_GAP_MS；空中的「一次性」雪片最多 BURST_EXTRA × 常规落雪数量
+const BURST_GAP_MS = 120;
+const BURST_EXTRA = 0.5;
 
 const PETAL_COLORS = ['255,196,220', '255,172,206', '255,216,232', '246,142,190'];
 const LEAF_COLORS = ['242,160,61', '226,114,59', '201,80,47', '240,192,74', '181,101,29'];
@@ -579,6 +582,7 @@ export class SeasonalTouches {
     this.rest = [];
     // 进行中的风（清空 / 发送触发的「吹飞」动画），见 _blow / _step。
     this.gusts = [];
+    this.lastBurst = null;
     this.h = new Float32Array(0);
     this.k = new Float32Array(0);
     this.ridgeDirty = true;
@@ -801,21 +805,39 @@ export class SeasonalTouches {
     return this;
   }
 
-  /** Blow the ridge away around a point (canvas CSS px). Fun on click. */
+  /**
+   * Blow the ridge away around a point (canvas CSS px). Fun on click.
+   *
+   * 爆出来的雪片是「一次性」的：落地或飘出画面后直接回收，不会回到落雪池里继续从顶部往下掉，
+   * 所以狂点只会把雪打掉，不会让雪越下越多、越下越密。爆雪有最小间隔，空中的雪片数量也有上限；
+   * 雪脊上的缺口和雪尘每次点击都有。
+   */
   burst(x, y, count = 16) {
     if (!this.mounted || this.hidden) return this;
     const g = this.geom;
     if (!g) return this;
-    for (let i = 0; i < count; i++) {
-      const p = this._spawn({}, true);
-      const a = this.rand() * TAU;
-      const sp = 20 + this.rand() * 60;
-      p.x = x;
-      p.y = y;
-      p.ox = Math.cos(a) * sp;
-      p.oy = Math.sin(a) * sp - 20;
-      p.a = Math.min(1, p.a + 0.2);
-      this.parts.push(p);
+    this.stats.bursts += 1;
+    const now = this.win.performance.now();
+    if (this.lastBurst == null || now - this.lastBurst >= BURST_GAP_MS) {
+      this.lastBurst = now;
+      // 已经在空中的「一次性」雪片 + 这一次要加的，不能超过常规数量的一半
+      let extra = 0;
+      for (const q of this.parts) if (q.burst) extra += 1;
+      const n = Math.min(count, Math.max(0, Math.round(this._wantParticles() * BURST_EXTRA) - extra));
+      for (let i = 0; i < n; i++) {
+        const p = this._spawn({}, true);
+        const a = this.rand() * TAU;
+        const sp = 20 + this.rand() * 60;
+        p.x = x;
+        p.y = y;
+        p.ox = Math.cos(a) * sp;
+        p.oy = Math.sin(a) * sp - 20;
+        p.a = Math.min(1, p.a + 0.2);
+        p.burst = true;                 // 一次性：_step 里落地 / 出界后回收
+        p.bt = 0;                       // 夏天的萤火虫按寿命回收
+        p.bmax = 1.2 + this.rand() * 1.0;
+        this.parts.push(p);
+      }
     }
     const col = Math.round(x - g.ridgeX);
     if (col >= 0 && col < this.h.length) {
@@ -1969,9 +1991,15 @@ export class SeasonalTouches {
     this._ensureParticles();
   }
 
+  /** 常规落雪数量：季节基数 × 强度 × 宽度系数。 */
+  _wantParticles() {
+    if (!this.geom) return 0;
+    return Math.round(this.kind.count * clamp(this.o.intensity, 0.2, 3) * clamp(this.geom.cssW / 900, 0.6, 1.8));
+  }
+
   _ensureParticles() {
     if (!this.geom) return;
-    const want = Math.round(this.kind.count * clamp(this.o.intensity, 0.2, 3) * clamp(this.geom.cssW / 900, 0.6, 1.8));
+    const want = this._wantParticles();
     while (this.parts.length < want) this.parts.push(this._spawn({}, false));
     if (this.parts.length > want * 3) this.parts.length = want * 3;
   }
@@ -2035,6 +2063,11 @@ export class SeasonalTouches {
     if (name === 'summer') {
       for (const p of this.parts) {
         p.t += dt;
+        // 点击爆出来的萤火虫：到寿命或一停栖就回收，不留在场上
+        if (p.burst) {
+          p.bt += dt;
+          if (p.bt > p.bmax || p.state === 'perch') p.dead = true;
+        }
         const decay = Math.exp(-dt * 2.2);
         p.ox *= decay;
         p.oy *= decay;
@@ -2069,10 +2102,17 @@ export class SeasonalTouches {
           p.vy = -Math.abs(p.vy);
         }
       }
+      if (this.parts.some((p) => p.dead)) this.parts = this.parts.filter((p) => !p.dead);
     } else {
       const f = FALLING[name];
       for (const p of this.parts) {
         const prevY = p.y;
+        // 一次性雪片（点击爆出来的）：到寿命就回收。被抛得很高的那几片要飘好几秒才落地，
+        // 不能让它们一直占着粒子池。
+        if (p.burst) {
+          p.bt += dt;
+          if (p.bt > p.bmax) p.dead = true;
+        }
         const decay = Math.exp(-dt * 2.6);
         p.ox *= decay;
         p.oy *= decay;
@@ -2084,6 +2124,11 @@ export class SeasonalTouches {
         if (c >= 0 && c < n) {
           const surface = g.groundY + this.k[c] - this.h[c];
           if (prevY < surface && p.y >= surface) {
+            // 一次性雪片（点击爆出来的）：落地就回收，不积雪、也不回到顶部重新下落
+            if (p.burst) {
+              p.dead = true;
+              continue;
+            }
             let grew = false;
             for (let d = -5; d <= 5; d++) {
               const e = c + d;
@@ -2103,8 +2148,12 @@ export class SeasonalTouches {
             continue;
           }
         }
-        if (p.y > g.cssH + 4 || p.x < -20 || p.x > g.cssW + 20) this._spawn(p, true);
+        if (p.y > g.cssH + 4 || p.x < -20 || p.x > g.cssW + 20) {
+          if (p.burst) p.dead = true;
+          else this._spawn(p, true);
+        }
       }
+      if (this.parts.some((p) => p.dead)) this.parts = this.parts.filter((p) => !p.dead);
     }
 
     // 进行中的风：风锋按「缓入缓出」从最左一列扫到最右一列，扫过的列才被吹掉、才扬雪尘。

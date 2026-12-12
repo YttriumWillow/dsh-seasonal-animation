@@ -170,7 +170,8 @@ const PAGE_SETUP = `(() => {
       if (!('state' in h)) h.state = typeof initial === 'function' ? initial() : initial;
       const set = (value) => {
         h.state = typeof value === 'function' ? value(h.state) : value;
-        h.root.rerender();
+        // 单独渲染的组件（设置页）没有 root，它自己的定时器晚到一步时不该抛异常
+        if (h.root) h.root.rerender();
       };
       return [h.state, set];
     },
@@ -593,6 +594,43 @@ try {
     return { ok: !!root.node, buttons };
   })()`);
   log(pageCheck.ok && pageCheck.buttons.includes('冬') && pageCheck.buttons.includes('春') && pageCheck.buttons.includes('自动'), 'settings page renders the season controls', JSON.stringify(pageCheck.buttons));
+
+  // ---- 狂点特效区域：只能把雪打掉，不能让雪越下越多 ----
+  // 引擎循环保持暂停，手动按 1/30 秒逐帧推进（可复现）；两次点击之间真实等待 140ms，让爆雪间隔生效。
+  // 先跑一遍「不点击」的对照组，再从同一个起点跑「每 100ms 点一次、连点 40 次」。
+  const burst = await s.eval(`(async () => {
+    const fx = window.__dshSeasonalTouches[window.__dshSeasonalTouches.length - 1];
+    fx._pause();
+    let t = 0;
+    const settle = (frames) => { for (let i = 0; i < frames; i++) fx._step(1 / 30, (t += 1 / 30)); };
+    const ridge = () => { let mx = 0, sum = 0; for (const v of fx.h) { mx = Math.max(mx, v); sum += v; } return { max: +mx.toFixed(2), mean: +(sum / fx.h.length).toFixed(3) }; };
+    const count = () => ({ all: fx.parts.length, oneShot: fx.parts.filter((p) => p.burst).length });
+    fx._resetScene();
+    settle(240);
+    settle(210);
+    const control = ridge();
+    fx._resetScene();
+    settle(240);
+    const before = { ...ridge(), ...count() };
+    const want = fx._wantParticles();
+    const g = fx.geom;
+    let peakOneShot = 0, peakAll = 0;
+    for (let i = 0; i < 40; i++) {
+      fx.burst(g.cssW / 2, g.groundY - 40);
+      fx._pause();
+      settle(3);
+      const c = count();
+      peakOneShot = Math.max(peakOneShot, c.oneShot);
+      peakAll = Math.max(peakAll, c.all);
+      await new Promise((resolve) => setTimeout(resolve, 140));
+    }
+    settle(90);
+    const after = { ...ridge(), ...count() };
+    return { want, before, control, peakOneShot, peakAll, after, bursts: fx.state.stats.bursts };
+  })()`);
+  log(burst.before.all <= burst.want + 2 && burst.peakOneShot <= Math.round(burst.want * 0.5) && burst.peakAll <= Math.round(burst.want * 1.5) + 2, 'hammering the area keeps the one-shot flakes within half the regular count', JSON.stringify({ want: burst.want, before: burst.before.all, peakOneShot: burst.peakOneShot, peakAll: burst.peakAll, clicks: burst.bursts }));
+  log(burst.after.oneShot === 0 && Math.abs(burst.after.all - burst.want) <= 4, 'a few seconds later the snowfall is back to the regular count', JSON.stringify(burst.after));
+  log(burst.after.max <= burst.control.max + 0.3 && burst.after.mean <= burst.control.mean + 0.02, 'clicking dents the ridge but never feeds it (same as not clicking)', JSON.stringify({ control: burst.control, after: { max: burst.after.max, mean: burst.after.mean } }));
 
   await s.eval('(window.__dshSeasonalTouches.forEach((fx) => fx.warmup(8)), window.__dshSeasonalTouches.forEach((fx) => fx.setSeason("winter")), true)');
   await sleep(400);
