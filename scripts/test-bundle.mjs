@@ -69,7 +69,7 @@ const HOST_CSS = `
 html,body{margin:0;height:100%;background:#0f1115;color:var(--dsw-alias-label-primary);font:14px/24px system-ui,-apple-system,"Segoe UI",sans-serif}
 .root{position:relative;display:flex;flex-direction:column;height:100%;min-width:0;background:#0f1115}
 .root[data-phase='hero']{isolation:isolate}
-.body{position:relative;display:flex;flex:1;flex-direction:column;min-height:0;--dsh-chat-content-width:680px;
+.body{position:relative;display:flex;flex:1;flex-direction:column;min-height:0;--dsh-chat-content-width:968px;
   --dsh-composer-card-max-width:calc(var(--dsh-chat-content-width) + 32px);--dsh-composer-side-clearance:16px}
 .scrollBody{display:flex;flex:1;flex-direction:column;min-height:0;margin-right:2px;overflow-y:auto;scrollbar-gutter:stable}
 .filler{flex:1 0 auto;min-height:40px}
@@ -485,6 +485,75 @@ try {
   log(typed.before.len === 0 && typed.after.len === 11 && typed.after.grow < typed.before.grow && typed.cleared.len === 0 && typed.cleared.grow === 1, 'typing melts the frost through useInput, clearing restores it', JSON.stringify(typed));
   log(typed.attached && typed.label.startsWith('Hide '), 'a re-render keeps the engine nodes and the pill label', JSON.stringify({ attached: typed.attached, label: typed.label }));
 
+  // ---- 清空 / 发送：一阵风从左到右把积雪吹飞 ----
+  // 先停掉实时循环，改成手动按 1/30 秒逐帧推进：结果可复现，也能逐帧取样、逐帧截图。
+  const gustSetup = await s.eval(`(async () => {
+    const fx = window.__dshSeasonalTouches[window.__dshSeasonalTouches.length - 1];
+    fx._pause();
+    const sum = () => { let total = 0; for (let i = 0; i < fx.h.length; i++) total += fx.h[i]; return total; };
+    // 前面那次清空已经把雪脊吹掉了，这里重新铺满，再让雪下 8 秒堆起来。
+    fx._resetScene();
+    for (let i = 0; i < 240; i++) fx._step(1 / 30, i / 30);
+    const before = sum();
+    // 打字雪尘有 90ms 的节流，等它过去再打字。
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const puffsBefore = fx.state.stats.puffs;
+    // 打字：手感不变 —— 整条雪脊一帧内乘 0.74，抛 5 颗雪尘。
+    window.__input.draft = 'abc';
+    window.__slotRoot.rerender();
+    fx._pause();
+    const typed = { sum: +sum().toFixed(1), puffs: fx.state.puffs, puffsTriggered: fx.state.stats.puffs - puffsBefore };
+    // 清空：触发一阵风。
+    window.__input.draft = '';
+    window.__slotRoot.rerender();
+    fx._pause();
+    const start = { sum: +sum().toFixed(1), puffs: fx.state.puffs, gusts: fx.state.gusts };
+    const gust = { fx, sum, frame: 0, t: 0 };
+    window.__gustStep = () => {
+      gust.frame += 1;
+      gust.t = gust.frame / 30;
+      gust.fx._step(1 / 30, 10 + gust.t);
+      gust.fx._draw();
+      return { t: +gust.t.toFixed(3), sum: +gust.sum().toFixed(1), puffs: gust.fx.state.puffs, gusts: gust.fx.state.gusts };
+    };
+    window.__gustT = () => gust.t;
+    return { before: +before.toFixed(1), typed, start };
+  })()`);
+
+  const outDir = path.join(root, 'docs', 'screenshots');
+  fs.mkdirSync(outDir, { recursive: true });
+  // 截帧时先把模拟宿主里的任务面板藏起来：天空层在面板下面（这是插件的层级选择），
+  // 面板在的话雪尘会被它挡住，看不出观感。截完再放回去。
+  const frameRect = await s.eval(`(() => {
+    const dock = document.querySelector('.root[data-phase="active"] .dockPanel');
+    dock.style.display = 'none';
+    const b = document.querySelector('.root[data-phase="active"] [data-composer-card]').getBoundingClientRect();
+    return [Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height)];
+  })()`);
+  await sleep(200);
+  const clip = { x: frameRect[0] - 30, y: frameRect[1] - 130, width: frameRect[2] + 60, height: frameRect[3] + 160, scale: 1 };
+  const frames = [];
+  for (const mark of [0.1, 0.25, 0.4, 0.6, 0.7, 2.0, 2.5]) {
+    const chunk = await s.eval(`(() => { const out = []; while (window.__gustT() < ${mark} - 1e-6) out.push(window.__gustStep()); return out; })()`);
+    frames.push(...chunk);
+    if (mark <= 2.0) {
+      const { data } = await s.send('Page.captureScreenshot', { format: 'png', clip });
+      fs.writeFileSync(path.join(outDir, `gust-${String(mark).replace('.', '_')}.png`), Buffer.from(data, 'base64'));
+    }
+  }
+  const at = (t) => frames.find((f) => f.t >= t - 1e-6);
+  const f01 = at(0.1), f025 = at(0.25), f04 = at(0.4), f06 = at(0.6), f07 = at(0.7), f20 = at(2.0);
+  const peak = Math.max(...frames.map((f) => f.puffs));
+  const peakT = frames.find((f) => f.puffs === peak).t;
+  const maxDrop = Math.max(...frames.slice(0, 20).map((f, i) => (i ? frames[i - 1].sum - f.sum : 0))) / gustSetup.typed.sum;
+  const ratio = (v) => +(v / gustSetup.typed.sum).toFixed(3);
+  log(gustSetup.typed.sum > 0.6 * gustSetup.before && gustSetup.typed.sum < 0.85 * gustSetup.before && gustSetup.typed.puffs === 5 && gustSetup.typed.puffsTriggered === 1, 'typing still shrinks the whole ridge at once and throws 5 dust particles', JSON.stringify(gustSetup));
+  log(gustSetup.start.gusts === 1 && gustSetup.start.sum > 0.95 * gustSetup.typed.sum, 'clearing starts a gust; the ridge does not collapse in that frame', JSON.stringify(gustSetup.start));
+  log(maxDrop < 0.35 && f01.sum < gustSetup.typed.sum && f025.sum < f01.sum && f04.sum < f025.sum, 'the ridge falls column by column as the front sweeps', JSON.stringify({ at01: ratio(f01.sum), at025: ratio(f025.sum), at04: ratio(f04.sum), maxDropPerFrame: +maxDrop.toFixed(3) }));
+  log(f06.gusts === 0 && ratio(f06.sum) < 0.15 && ratio(f07.sum) < 0.15, 'after gustDuration the ridge is down to about 4%', JSON.stringify({ at06: ratio(f06.sum), at07: ratio(f07.sum) }));
+  log(peak >= 150 && peak <= 200 && peakT > 0.2 && peakT < 0.7 && f20.puffs === 0 && frames[frames.length - 1].puffs === 0, 'dust rises to 150-200 particles, then fades to none within 2 seconds', JSON.stringify({ peak, peakT, at20: f20.puffs, last: frames[frames.length - 1] }));
+  await s.eval(`(() => { document.querySelector('.root[data-phase="active"] .dockPanel').style.display = ''; return true; })()`);
+
   // Right click: the official context menu opens for our target kind.
   const menu = await s.eval(`(() => {
     const hit = document.querySelector('.root[data-phase="active"] .st-st-ridge-hit');
@@ -525,8 +594,6 @@ try {
   })()`);
   log(pageCheck.ok && pageCheck.buttons.includes('冬') && pageCheck.buttons.includes('春') && pageCheck.buttons.includes('自动'), 'settings page renders the season controls', JSON.stringify(pageCheck.buttons));
 
-  const outDir = path.join(root, 'docs', 'screenshots');
-  fs.mkdirSync(outDir, { recursive: true });
   await s.eval('(window.__dshSeasonalTouches.forEach((fx) => fx.warmup(8)), window.__dshSeasonalTouches.forEach((fx) => fx.setSeason("winter")), true)');
   await sleep(400);
   const shot = path.join(outDir, 'dsh-bundle-sim.png');
