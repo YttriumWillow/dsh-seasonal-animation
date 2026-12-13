@@ -3,7 +3,7 @@
 给 DeepSeek Harness 的输入框加上四季特效：冬天积雪结霜、春天花瓣、夏天萤火虫、秋天落叶。
 
 灵感来自 Antigravity（反重力）的冬季主题 Seasonal touches，这里在 DSH 上复刻并扩展成了四季。
-已在 DSH Desktop 0.2.2-rc.5（Windows）上实测通过。
+已在 DSH Desktop 0.2.2-rc.5 与 0.3.0-rc.1（Windows）上实测通过。
 
 ## 效果
 

@@ -1,6 +1,6 @@
 {
   "name": "dsh-seasonal-touches",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Seasonal touches on the DeepSeek Harness composer: a snow ridge that piles on the input card, frost that melts while you type, plus spring petals, summer fireflies and autumn leaves.",
   "homepage": "https://github.com/YttriumWillow/dsh-seasonal-animation#readme",
   "bugs": {
@@ -37,9 +37,10 @@
     },
     "compatibility": {
       "dshReleases": {
-        "0.2.2-rc.5": "compatible"
+        "0.2.2-rc.5": "compatible",
+        "0.3.0-rc.1": "compatible"
       },
-      "note": "Verified on Desktop 0.2.2-rc.5 (Windows): the client half contributes the composer effect through the official conversation.input.overlay slot (every composer that has a Session) and keeps a DOM mount on [data-composer-card] only as the blank new-session fallback, where the host renders no overlay anchor. Right-click uses the official contextMenus service; settings live in settings.section. Re-check the overlay slot, the contextMenus service and the card selector after a host major upgrade."
+      "note": "Verified on Desktop 0.2.2-rc.5 and 0.3.0-rc.1 (Windows): the client half contributes the composer effect through the official conversation.input.overlay slot (every composer that has a Session) and keeps a DOM mount on [data-composer-card] only as the blank new-session fallback, where the host renders no overlay anchor. Right-click uses the official contextMenus service; settings live in settings.section. Re-check the overlay slot, the contextMenus service and the card selector after a host major upgrade."
     }
   },
   "keywords": [
